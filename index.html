@@ -16,6 +16,9 @@ table{width:100%;border-collapse:collapse}td,th{padding:6px 2px;border-bottom:1p
 td button{font-size:1rem;padding:4px 10px;width:auto;background:#444}
 .sec{margin-top:8px;background:#333}
 small{display:block;margin-top:12px;color:#666;word-break:break-all}
+.ctl{display:grid;grid-template-columns:1fr 2fr 1fr;gap:8px;align-items:center;margin-top:8px}
+#target{font-size:1.6rem}
+button:disabled{opacity:.4}
 select{font-size:1.1rem;padding:8px;margin:14px 0 0;background:#222;color:#fff;border-radius:8px}
 body.tablet{max-width:1200px;margin:0 auto;padding:20px;font-size:1.3rem}
 .tablet .grid{grid-template-columns:repeat(4,1fr);gap:14px}
@@ -36,6 +39,9 @@ body.tablet{max-width:1200px;margin:0 auto;padding:20px;font-size:1.3rem}
 <div class="k"><b id="res">–</b><span>Widerstand</span></div>
 <div class="k"><b id="kcal">–</b><span>kcal</span></div>
 </div>
+<h2>Test: Watt-Steuerung</h2>
+<div class="ctl"><button id="minus" disabled>−</button><div>Ziel: <b id="target">80</b> W</div><button id="plus" disabled>+</button></div>
+<div id="ctlmsg"></div>
 <button id="end" class="sec">Fahrt beenden</button>
 <h2>Gesamtstrecke</h2>
 <div><span id="total">0.00</span> km</div>
@@ -84,6 +90,41 @@ function layout(){
 try{$('view').value=localStorage.getItem(VIEW)||'auto'}catch(e){}
 $('view').onchange=()=>{try{localStorage.setItem(VIEW,$('view').value)}catch(e){}layout()};
 layout();
+let point, target=80, controlled=false;
+const RESULT={1:'angenommen',2:'wird nicht unterstützt',3:'ungültiger Wert',4:'fehlgeschlagen',5:'Steuerung nicht erlaubt'};
+const ctl=t=>$('ctlmsg').textContent=t;
+const buttons=on=>{$('minus').disabled=$('plus').disabled=!on};
+// Antwort des Ergometers: 0x80, Befehl, Ergebnis
+function onReply(e){
+  const d=e.target.value;
+  if(d.getUint8(0)!==0x80) return;
+  const op=d.getUint8(1), res=d.getUint8(2);
+  if(res!==1) controlled=false;
+  if(op===5) ctl(target+' W: '+(RESULT[res]||'Code '+res));
+  else if(res!==1) ctl('Steuerung: '+(RESULT[res]||'Code '+res));
+}
+async function setupControl(service){
+  controlled=false;point=null;buttons(false);
+  try{
+    point=await service.getCharacteristic(0x2AD9);
+    point.addEventListener('characteristicvaluechanged',onReply);
+    await point.startNotifications();
+    buttons(true);ctl('Bereit zum Testen');
+  }catch(e){ctl('Dieses Gerät bietet keine Steuerung an.')}
+}
+async function change(step){
+  target=Math.min(270,Math.max(25,target+step));
+  $('target').textContent=target;
+  buttons(false);
+  try{
+    if(!controlled){await point.writeValueWithResponse(new Uint8Array([0]));controlled=true}
+    ctl(target+' W gesendet …');
+    await point.writeValueWithResponse(new Uint8Array([5,target&255,target>>8]));
+  }catch(e){controlled=false;ctl('Fehler: '+e.message)}
+  buttons(true);
+}
+$('minus').onclick=()=>change(-10);
+$('plus').onclick=()=>change(10);
 let device, lock, ride=newRide(), rides=[];
 const KEY='ergoFahrten';
 try{rides=JSON.parse(localStorage.getItem(KEY))||[]}catch(e){}
@@ -132,7 +173,7 @@ $('btn').onclick=async()=>{
     device=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'iConsole'}],optionalServices:[0x1826]});
     say('Verbinde …');
     save();ride=newRide();
-    device.ongattserverdisconnected=()=>say('Verbindung getrennt. Bitte neu verbinden.');
+    device.ongattserverdisconnected=()=>{buttons(false);say('Verbindung getrennt. Bitte neu verbinden.')};
     const server=await device.gatt.connect();
     const service=await server.getPrimaryService(0x1826);
     const c=await service.getCharacteristic(0x2AD2);
@@ -140,6 +181,7 @@ $('btn').onclick=async()=>{
     await c.startNotifications();
     say('Verbunden mit '+device.name+' – losradeln!');
     awake();
+    await setupControl(service);
   }catch(err){say('Fehler: '+err.message)}
 };
 }
